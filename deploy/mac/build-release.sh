@@ -25,7 +25,7 @@ QTTOOLS_PREFIX="$QT_PREFIX" QTTRANSLATIONS_PREFIX="$QT_PREFIX" \
   -DBUILD_TESTS=ON -DSKIP_BUILD_TESTS=ON
 # These suites use isolated test settings and do not start the installed core.
 tests=(ScreenLayoutTests ScreenLayoutPersistenceTests ServerConfigTests ServerTests
-  ServerProxyTests ClientProxyTests CoreProcessStopTests PacketStreamFilterTests
+  ServerProxyTests ClientProxyTests CoreProcessStopTests PacketStreamFilterTests SecureSocketTests
   InputTimingMetricsTests DeviceIllustrationTests PersonalWindowTests PersonalDialogTests
   PreferenceChangesTests PreferencesApplyControllerTests AdvancedPageTests
   ShortcutRulesTests ShortcutMapperTests ShiftTapGestureTests ShortcutPageTests ChordRecorderTests

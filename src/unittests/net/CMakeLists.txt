@@ -6,6 +6,15 @@ if(WIN32)
 endif()
 
 create_test(
+  NAME SecureSocketTests
+  DEPENDS net
+  LIBS app base arch mt io ${extra_libs}
+  SOURCE SecureSocketTests.cpp
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/net"
+)
+set_tests_properties(SecureSocketTests PROPERTIES TIMEOUT 10)
+
+create_test(
   NAME SecureUtilsTests
   DEPENDS net
   LIBS base arch mt io ${extra_libs}
