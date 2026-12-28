@@ -22,6 +22,7 @@
 #include "io/IStream.h"
 
 #include <array>
+#include <chrono>
 #include <cstring>
 
 //
@@ -92,8 +93,13 @@ void ServerProxy::setKeepAliveRate(double rate)
 void ServerProxy::handleData()
 {
   const auto batchSample = m_inputTiming.beginSample(InputTimingMetrics::Kind::Batch);
+  constexpr uint32_t maxMessagesPerBatch = 64;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+  uint32_t messagesHandled = 0;
+  bool inputPending = false;
 
-  // handle messages until there are no more.  first read message code.
+  // Bound coalescing so a busy stream cannot keep the cursor waiting for the
+  // entire backlog. Always stop between messages, before reading the next code.
   uint8_t code[4];
   uint32_t n = m_stream->read(code, 4);
   while (n != 0) {
@@ -130,6 +136,11 @@ void ServerProxy::handleData()
       return;
     }
 
+    if (++messagesHandled >= maxMessagesPerBatch || std::chrono::steady_clock::now() >= deadline) {
+      inputPending = m_stream->isReady();
+      break;
+    }
+
     // next message
     n = m_stream->read(code, 4);
   }
@@ -138,6 +149,12 @@ void ServerProxy::handleData()
   m_inputTiming.finishSample(InputTimingMetrics::Kind::Batch, batchSample);
   if (batchSample.active) {
     reportInputTiming();
+  }
+
+  // Buffered packets will not produce another readiness edge. Queue a normal
+  // event after submitting motion so other queued work can also make progress.
+  if (inputPending) {
+    m_events->addEvent(Event(EventTypes::StreamInputReady, m_stream->getEventTarget()));
   }
 }
 

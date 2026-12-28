@@ -234,6 +234,20 @@ public:
     return m_addedEvents;
   }
 
+  bool dispatchNextEvent()
+  {
+    if (m_addedEvents.empty()) {
+      return false;
+    }
+    // Dispatch may append another event and reallocate the vector. Remove the
+    // event first so the handler never holds a reference into that vector.
+    Event event = std::move(m_addedEvents.front());
+    m_addedEvents.erase(m_addedEvents.begin());
+    const bool handled = dispatchEvent(event);
+    Event::deleteData(event);
+    return handled;
+  }
+
 private:
   struct HandlerKey
   {
@@ -554,6 +568,136 @@ void ServerProxyTests::mouseMoves_sameMode_coalesce()
   QVERIFY(f.receive(message(format, 10, 20) + message(format, 5, -7) + message(format, -3, 2)));
   QCOMPARE(f.client.calls, relative ? QStringList{"relative(12,15)"} : QStringList{"move(-3,2)"});
   QCOMPARE(f.stream.written(), noopReplies(3));
+}
+
+void ServerProxyTests::mouseMoves_largeBurst_yieldsAndResumes_data()
+{
+  QTest::addColumn<bool>("relative");
+  QTest::newRow("absolute") << false;
+  QTest::newRow("relative") << true;
+}
+
+void ServerProxyTests::mouseMoves_largeBurst_yieldsAndResumes()
+{
+  QFETCH(bool, relative);
+  InputFixture f;
+  constexpr int count = 4096;
+  const auto *format = relative ? kMsgDMouseRelMove : kMsgDMouseMove;
+  std::string burst;
+  for (int i = 1; i <= count; ++i) {
+    burst += relative ? message(format, 1, 2) : message(format, i, 2 * i);
+  }
+
+  QVERIFY(f.receive(burst));
+  // A large burst must display progress before yielding, leaving work for a
+  // later queue turn. These assertions do not depend on the batch's exact cap.
+  QVERIFY(!f.client.calls.isEmpty());
+  QVERIFY(f.client.cursorX > 0);
+  QVERIFY(f.client.cursorX < count);
+  QVERIFY(f.stream.isReady());
+  QCOMPARE(f.events.addedEvents().size(), size_t{1});
+  QCOMPARE(f.events.addedEvents().front().getType(), EventTypes::StreamInputReady);
+  QCOMPARE(f.events.addedEvents().front().getTarget(), f.stream.getEventTarget());
+
+  int turns = 0;
+  while (!f.events.addedEvents().empty() && turns < count) {
+    QVERIFY(f.events.dispatchNextEvent());
+    ++turns;
+  }
+  QVERIFY(turns > 0);
+  QVERIFY(f.events.addedEvents().empty());
+  QVERIFY(!f.stream.isReady());
+  QCOMPARE(f.client.cursorX, count);
+  QCOMPARE(f.client.cursorY, 2 * count);
+  QCOMPARE(f.stream.written(), noopReplies(count));
+}
+
+void ServerProxyTests::mouseMoves_slowMessage_yieldsBeforeDraining()
+{
+  InputFixture f;
+  const size_t firstPayload = f.stream.bytesRead() + 4;
+  bool delayed = false;
+  f.stream.beforeRead = [&](size_t bytesRead) {
+    if (!delayed && bytesRead == firstPayload) {
+      delayed = true;
+      QTest::qSleep(10);
+    }
+  };
+
+  QVERIFY(f.receive(
+      message(kMsgDMouseMove, 10, 20) + message(kMsgDMouseMove, 30, 40) + message(kMsgDMouseMove, 50, 60)
+  ));
+  QVERIFY(delayed);
+  QCOMPARE(f.client.calls, (QStringList{"move(10,20)"}));
+  QVERIFY(f.stream.isReady());
+  QCOMPARE(f.events.addedEvents().size(), size_t{1});
+  QCOMPARE(f.stream.written(), noopReplies(1));
+
+  int turns = 0;
+  while (!f.events.addedEvents().empty() && turns < 3) {
+    QVERIFY(f.events.dispatchNextEvent());
+    ++turns;
+  }
+  QVERIFY(f.events.addedEvents().empty());
+  QVERIFY(!f.stream.isReady());
+  QCOMPARE(f.client.cursorX, 50);
+  QCOMPARE(f.client.cursorY, 60);
+  QCOMPARE(f.stream.written(), noopReplies(3));
+}
+
+void ServerProxyTests::mouseMoves_largeBurst_preservesActionBoundaries()
+{
+  InputFixture f;
+  constexpr int count = 4096;
+  std::string burst;
+  for (int i = 1; i <= count; ++i) {
+    burst += message(kMsgDMouseMove, i, i);
+  }
+  burst += message(kMsgDMouseDown, 1);
+  burst += message(kMsgDKeyDown1_1, 'a', 0, 10);
+  for (int i = 0; i < count; ++i) {
+    burst += message(kMsgDMouseRelMove, 1, 2);
+  }
+  burst += message(kMsgDKeyUp, 'a', 0, 10);
+  burst += message(kMsgDMouseUp, 1);
+  burst += message(kMsgDMouseMove, 100, 200);
+
+  QVERIFY(f.receive(burst));
+  QVERIFY(f.stream.isReady());
+  int turns = 0;
+  while (!f.events.addedEvents().empty() && turns < 2 * count + 5) {
+    QVERIFY(f.events.dispatchNextEvent());
+    ++turns;
+  }
+  QVERIFY(f.events.addedEvents().empty());
+  QVERIFY(!f.stream.isReady());
+
+  QStringList actions;
+  int32_t x = 0;
+  int32_t y = 0;
+  for (const auto &call : f.client.calls) {
+    if (call.startsWith("move(")) {
+      const auto coordinates = call.mid(5, call.size() - 6).split(',');
+      QCOMPARE(coordinates.size(), 2);
+      x = coordinates[0].toInt();
+      y = coordinates[1].toInt();
+    } else if (call.startsWith("relative(")) {
+      const auto coordinates = call.mid(9, call.size() - 10).split(',');
+      QCOMPARE(coordinates.size(), 2);
+      x += coordinates[0].toInt();
+      y += coordinates[1].toInt();
+    } else {
+      actions << call;
+      const bool beforeRelative = call == "down" || call == "keyDown";
+      QCOMPARE(x, beforeRelative ? count : 2 * count);
+      QCOMPARE(y, beforeRelative ? count : 3 * count);
+    }
+  }
+  QCOMPARE(actions, (QStringList{"down", "keyDown", "keyUp", "up"}));
+  QCOMPARE(f.client.cursorX, 100);
+  QCOMPARE(f.client.cursorY, 200);
+  QCOMPARE(f.client.calls.back(), QStringLiteral("move(100,200)"));
+  QCOMPARE(f.stream.written(), noopReplies(2 * count + 5));
 }
 
 void ServerProxyTests::mouseMoves_alternatingGroups_keepDeltasAndBoundaries()
