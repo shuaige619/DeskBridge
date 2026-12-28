@@ -30,6 +30,10 @@ private Q_SLOTS:
   void mouseMoves_mixedModes_preserveWireOrder();
   void mouseMoves_sameMode_coalesce_data();
   void mouseMoves_sameMode_coalesce();
+  void mouseMoves_largeBurst_yieldsAndResumes_data();
+  void mouseMoves_largeBurst_yieldsAndResumes();
+  void mouseMoves_slowMessage_yieldsBeforeDraining();
+  void mouseMoves_largeBurst_preservesActionBoundaries();
   void mouseMoves_alternatingGroups_keepDeltasAndBoundaries();
   void mouseMoves_inputBoundaries_flushBeforeAction_data();
   void mouseMoves_inputBoundaries_flushBeforeAction();
